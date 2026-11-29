@@ -516,6 +516,11 @@ async function startFormMenu(client, message, db, form, existingMessage = null, 
           name: `${FIELD_EMOJIS[5]} ${t("menuAnonymous")}`,
           value: form.anonymous ? t("enabled") : t("disabled"),
           inline: true,
+        },
+        {
+          name: `${FIELD_EMOJIS[6]} ${t("menuAllowChanges")}`,
+          value: form.allowApplicantChanges ? t("enabled") : t("disabled"),
+          inline: true,
         }
       )
       .setFooter(pageFooter(t("menuPage", {
@@ -566,7 +571,6 @@ async function startFormMenu(client, message, db, form, existingMessage = null, 
   function buildPublishEmbed() {
     const missing = [];
     if (!form.questions?.length) missing.push(t("menuSectionQuestions"));
-    if (!form.reviewChannelId) missing.push(t("menuReviewChannel"));
     if (!form.panelChannelId) missing.push(t("menuPanelChannel"));
     const readiness = missing.length
       ? t("menuNotReady", { items: missing.join(", ") })
@@ -700,7 +704,7 @@ async function startFormMenu(client, message, db, form, existingMessage = null, 
     } else if (screen.type === "access") {
       reactions.push(...FIELD_EMOJIS.slice(0, 4));
     } else if (screen.type === "behavior") {
-      reactions.push(...FIELD_EMOJIS.slice(0, 6));
+      reactions.push(...FIELD_EMOJIS.slice(0, 7));
     } else if (screen.type === "messages") {
       reactions.push(...FIELD_EMOJIS.slice(0, 4));
     } else if (screen.type === "publish") {
@@ -860,10 +864,6 @@ async function startFormMenu(client, message, db, form, existingMessage = null, 
   async function publishPanel() {
     if (form.status !== "open") {
       notice = t("openRequired");
-      return render();
-    }
-    if (!form.reviewChannelId) {
-      notice = t("reviewRequired");
       return render();
     }
     if (!form.panelChannelId) {
@@ -1287,6 +1287,11 @@ async function startFormMenu(client, message, db, form, existingMessage = null, 
     if (emoji === FIELD_EMOJIS[5]) {
       form.anonymous = !form.anonymous;
       await persist(t("menuSaved"));
+      return;
+    }
+    if (emoji === FIELD_EMOJIS[6]) {
+      form.allowApplicantChanges = !form.allowApplicantChanges;
+      await persist(t("menuSaved"));
     }
   }
 
@@ -1333,11 +1338,6 @@ async function startFormMenu(client, message, db, form, existingMessage = null, 
       }
       if (!form.questions?.length) {
         notice = t("questionsRequired");
-        await render();
-        return;
-      }
-      if (!form.reviewChannelId) {
-        notice = t("reviewRequired");
         await render();
         return;
       }

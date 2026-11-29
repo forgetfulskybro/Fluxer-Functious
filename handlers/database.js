@@ -185,7 +185,6 @@ module.exports = class DatabaseHandler {
     return null;
   }
 
-  // Only use this from an explicit guild-removal flow, never a periodic sweep.
   async deleteGuild(guildId, onlyCache = false) {
     if (this.cache.has(guildId)) this.cache.delete(guildId);
 

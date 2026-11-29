@@ -28,6 +28,7 @@ const {
   reviewPageCount,
   addReviewReactions,
   finalizeReview,
+  webFormUrl,
 } = require("../functions/formHelpers");
 
 function formError(client, message, db, key, vars) {
@@ -132,9 +133,12 @@ function helpEmbed(client, db, guildId) {
         `\`${db.prefix}forms image <form> <url|clear>\``,
         `\`${db.prefix}forms cooldown <form> <duration>\``,
         `\`${db.prefix}forms multiple <form> yes|no\``,
+        `\`${db.prefix}forms changes <form> yes|no\``,
         `\`${db.prefix}forms ping <form> yes|no\``,
         `\`${db.prefix}forms dm <form> yes|no\``,
         `\`${db.prefix}forms anonymous <form> yes|no\``,
+        `\`${db.prefix}forms web <form> yes|no\``,
+        `\`${db.prefix}forms access <form> members|anyone\``,
         `\`${db.prefix}forms max <form> <number|unlimited>\``,
         `\`${db.prefix}forms message <form> <intro|confirmation|accept|decline> <text>\``,
         "",
@@ -224,7 +228,7 @@ async function listForms(client, message, db) {
         name: `${form.name} - ${form.status}`,
         value: formT(client, db, "listItem", {
           questions: form.questions?.length ?? 0,
-          reviews: form.reviewChannelId ? `<#${form.reviewChannelId}>` : formT(client, db, "notSet"),
+          reviews: form.reviewChannelId ? `<#${form.reviewChannelId}>` : formT(client, db, "reviewChannelDashboard"),
         }),
         inline: false,
       });
@@ -277,11 +281,14 @@ async function viewForm(client, message, args, db) {
   if (!form) return formError(client, message, db, "notFound");
   const fields = [
     { name: formT(client, db, "statusLabel"), value: form.status, inline: true },
-    { name: formT(client, db, "reviewChannel"), value: form.reviewChannelId ? `<#${form.reviewChannelId}>` : formT(client, db, "notSet"), inline: true },
+    { name: formT(client, db, "reviewChannel"), value: form.reviewChannelId ? `<#${form.reviewChannelId}>` : formT(client, db, "reviewChannelDashboard"), inline: true },
     { name: formT(client, db, "panelChannel"), value: form.panelChannelId ? `<#${form.panelChannelId}>` : formT(client, db, "notSet"), inline: true },
     { name: formT(client, db, "cooldownLabel"), value: `${Math.round((form.cooldownMs || 0) / 60000)}m`, inline: true },
     { name: formT(client, db, "maxSubmissionsLabel"), value: form.maxSubmissions ? String(form.maxSubmissions) : formT(client, db, "unlimited"), inline: true },
     { name: formT(client, db, "multipleLabel"), value: form.allowMultiple ? formT(client, db, "enabled") : formT(client, db, "disabled"), inline: true },
+    { name: formT(client, db, "changesLabel"), value: form.allowApplicantChanges ? formT(client, db, "enabled") : formT(client, db, "disabled"), inline: true },
+    { name: formT(client, db, "webFormLabel"), value: form.webFormEnabled ? `[${formT(client, db, "webLinkLabel")}](${webFormUrl(form)})` : formT(client, db, "disabled"), inline: true },
+    { name: formT(client, db, "webAccessLabel"), value: form.webFormAccess === "anyone" ? formT(client, db, "webAnyoneLabel") : formT(client, db, "webMembersLabel"), inline: true },
     { name: formT(client, db, "reviewersLabel"), value: form.reviewerRoleIds?.length ? form.reviewerRoleIds.map((id) => `<@&${id}>`).join(", ") : formT(client, db, "notSet"), inline: false },
   ];
   const questions = form.questions ?? [];
@@ -451,8 +458,8 @@ async function editForm(client, message, args, db) {
     if (duration < 60 * 60 * 1000) return formError(client, message, db, "cooldownTooShort");
     if (duration > 30 * 24 * 60 * 60 * 1000) return formError(client, message, db, "cooldownTooLong");
     form.cooldownMs = duration;
-  } else if (["multiple", "ping", "dm", "anonymous"].includes(field)) {
-    const key = { multiple: "allowMultiple", ping: "reviewerPing", dm: "dmApplicant", anonymous: "anonymous" }[field];
+  } else if (["multiple", "changes", "ping", "dm", "anonymous"].includes(field)) {
+    const key = { multiple: "allowMultiple", changes: "allowApplicantChanges", ping: "reviewerPing", dm: "dmApplicant", anonymous: "anonymous" }[field];
     form[key] = parseBool(value);
   } else {
     return formError(client, message, db, "editUsage");
@@ -539,7 +546,7 @@ async function repostSubmission(client, message, args, db) {
   if (!isReviewer(member, form, client)) return formError(client, message, db, "reviewerOnly");
   if (submission.status !== "pending") return formError(client, message, db, "repostPending");
   const channel = form.reviewChannelId && await client.channels.resolve(form.reviewChannelId).catch(() => null);
-  if (!channel) return formError(client, message, db, "reviewRequired");
+  if (!channel) return formError(client, message, db, "repostNoChannel");
   submission.reviewPage = 0;
   const review = await channel.send({
     content: form.reviewerPing && form.reviewerRoleIds?.length
@@ -673,6 +680,52 @@ async function setMessage(client, message, args, db) {
   return message.reply({ content: formT(client, db, "messageSet") });
 }
 
+async function setWebForm(client, message, args, db) {
+  if (!(await requireAdmin(client, message, db))) return;
+  const form = await resolveForm(message.guildId, args[1]);
+  if (!form) return formError(client, message, db, "notFound");
+  const value = String(args[2] ?? "").toLowerCase();
+  if (!["yes", "no", "true", "false", "on", "off", "enable", "disable", "enabled", "disabled"].includes(value)) {
+    return formError(client, message, db, "booleanError");
+  }
+  form.webFormEnabled = parseBool(value);
+  form.updatedAt = Date.now();
+  await form.save();
+  return message.reply({
+    embeds: [
+      new EmbedBuilder()
+        .setColor(db.theme)
+        .setDescription(
+          formT(client, db, "webFormSet", {
+            value: form.webFormEnabled ? formT(client, db, "enabled") : formT(client, db, "disabled"),
+            url: webFormUrl(form),
+          })
+        ),
+    ],
+  });
+}
+
+async function setWebAccess(client, message, args, db) {
+  if (!(await requireAdmin(client, message, db))) return;
+  const form = await resolveForm(message.guildId, args[1]);
+  if (!form) return formError(client, message, db, "notFound");
+  const value = String(args[2] ?? "").toLowerCase();
+  const access = ["members", "member", "community", "guild"].includes(value)
+    ? "members"
+    : ["anyone", "any", "public", "everyone"].includes(value)
+      ? "anyone"
+      : null;
+  if (!access) return formError(client, message, db, "webAccessUsage", { prefix: db.prefix });
+  form.webFormAccess = access;
+  form.updatedAt = Date.now();
+  await form.save();
+  return message.reply({
+    content: formT(client, db, "webAccessSet", {
+      value: access === "anyone" ? formT(client, db, "webAnyoneLabel") : formT(client, db, "webMembersLabel"),
+    }),
+  });
+}
+
 async function setMaxSubmissions(client, message, args, db) {
   if (!(await requireAdmin(client, message, db))) return;
   const form = await resolveForm(message.guildId, args[1]);
@@ -692,8 +745,9 @@ async function openForm(client, message, args, db) {
   if (!(await requireAdmin(client, message, db))) return;
   const form = await resolveForm(message.guildId, args[1]);
   if (!form) return formError(client, message, db, "notFound");
-  if (!form.reviewChannelId) return formError(client, message, db, "reviewRequired");
-  if (!form.panelChannelId) return formError(client, message, db, "panelChannelRequired");
+  if (!form.panelChannelId && form.webFormEnabled !== true) {
+    return formError(client, message, db, "panelChannelRequired");
+  }
   if (!form.questions?.length) return formError(client, message, db, "questionsRequired");
   form.status = "open";
   form.updatedAt = Date.now();
@@ -716,7 +770,6 @@ async function publishPanel(client, message, args, db) {
   const form = await resolveForm(message.guildId, args[1]);
   if (!form) return formError(client, message, db, "notFound");
   if (form.status !== "open") return formError(client, message, db, "openRequired");
-  if (!form.reviewChannelId) return formError(client, message, db, "reviewRequired");
   const channel = args[2]
     ? await getTextChannel(client, message, args[2])
     : await client.channels.resolve(form.panelChannelId).catch(() => null);
@@ -905,9 +958,12 @@ module.exports = {
     }
     if (sub === "image") return setImage(client, message, args, db);
     if (sub === "multiple") return setBoolean(client, message, args, db, "allowMultiple", "multiple");
+    if (sub === "changes") return setBoolean(client, message, args, db, "allowApplicantChanges", "changes");
     if (sub === "ping") return setBoolean(client, message, args, db, "reviewerPing", "reviewerPing");
     if (sub === "dm") return setBoolean(client, message, args, db, "dmApplicant", "dmApplicant");
     if (sub === "anonymous") return setBoolean(client, message, args, db, "anonymous", "anonymous");
+    if (sub === "web") return setWebForm(client, message, args, db);
+    if (sub === "access") return setWebAccess(client, message, args, db);
     if (sub === "max") return setMaxSubmissions(client, message, args, db);
     if (sub === "preview") return previewForm(client, message, args, db);
     if (sub === "message") return setMessage(client, message, args, db);

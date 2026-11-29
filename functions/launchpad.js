@@ -304,8 +304,8 @@ async function runChecks(client, guild, db, onProgress = async () => {}, options
             ["Review channel", form.reviewChannelId],
           ]) {
             if (!channelId) {
-              if (label === "Review channel" || form.status === "open") {
-                problems.push(`${formName}: the ${label.toLowerCase()} is not set. Choose one in the dashboard.`);
+              if (label === "Panel channel" && form.status === "open") {
+                problems.push(`${formName}: the panel channel is not set. Choose one in the dashboard.`);
               }
               continue;
             }

@@ -3,10 +3,13 @@
   "scripts": {
     "start": "node index.js"
   },
+  "engines": {
+    "node": ">=22.19.0"
+  },
   "dependencies": {
     "@discordjs/collection": "^2.1.1",
-    "@fluxerjs/core": "3.3.0",
-    "@fluxerjs/voice": "^3.1.0",
+    "@fluxerjs/core": "^3.4.0",
+    "@fluxerjs/voice": "^3.4.0",
     "@sentry/node": "^10.42.0",
     "@vanta-dev/node": "^0.1.6",
     "canvas": "^3.2.1",

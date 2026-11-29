@@ -7,7 +7,17 @@ const { getMemberHasAnyRole } = require("./eventHelpers");
 const CHOICE_EMOJIS = ["1️⃣", "2️⃣", "3️⃣", "4️⃣", "5️⃣", "6️⃣", "7️⃣", "8️⃣", "9️⃣", "🔟"];
 const REVIEW_QUESTIONS_PER_PAGE = 10;
 const REVIEW_NAV_EMOJIS = ["⏪", "⬅️", "➡️", "⏩"];
+const WEB_FORM_ACCESS = ["members", "anyone"];
 const STARTING_FORMS = new Set();
+
+function webFormAccess(form) {
+  return WEB_FORM_ACCESS.includes(form?.webFormAccess) ? form.webFormAccess : "members";
+}
+
+function webFormUrl(form) {
+  const base = (process.env.WEBSITE_URL || "http://localhost:3000").replace(/\/+$/, "");
+  return `${base}/forms/${form.guildId}/${form._id}`;
+}
 
 function formT(client, db, key, vars) {
   return client.translate.get(db?.language || "en_EN", `Commands.forms.${key}`, vars);
@@ -42,9 +52,13 @@ async function resolveForm(guildId, input) {
 }
 
 async function getMember(client, guildId, userId) {
-  const guild = client.guilds?.get?.(guildId);
-  return guild?.members?.get?.(userId) ??
-    await guild?.fetchMember?.(userId).catch(() => null);
+  let guild = client.guilds?.get?.(guildId) ?? null;
+  if (!guild && typeof client.guilds?.fetch === "function") {
+    guild = await client.guilds.fetch(guildId).catch(() => null);
+  }
+  if (!guild) return null;
+  return guild.members?.get?.(userId) ??
+    await guild.fetchMember?.(userId).catch(() => null);
 }
 
 async function sendDM(client, userId, payload, user = null) {
@@ -68,13 +82,14 @@ function applyFormTemplate(text, data) {
 }
 
 function buildPanelEmbed(client, db, form) {
+  const baseText = form.description || formT(client, db, "panelDescription");
+  const description = form.webFormEnabled
+    ? `${baseText}\n\n[${formT(client, db, "webPanelLink")}](${webFormUrl(form)})`.slice(0, 4096)
+    : baseText.slice(0, 4096);
   const embed = new EmbedBuilder()
     .setColor(form.color || db.theme)
     .setTitle(form.name)
-    .setDescription(
-      (form.description || formT(client, db, "panelDescription"))
-        .slice(0, 4096)
-    )
+    .setDescription(description)
     .setFooter({
       text: formT(client, db, "panelFooter", {
         status: form.status === "open"
@@ -380,10 +395,368 @@ async function startForm(client, form, user, member) {
 
 function validateAnswer(question, value) {
   const text = String(value ?? "");
-  if (question.required && !text.trim()) return false;
+  if (!text.trim()) return question.required === false;
   if (text.length < (question.minLength ?? 0)) return false;
   if (text.length > (question.maxLength ?? 1000)) return false;
   return true;
+}
+
+async function webFormAccessState(client, form, userId) {
+  const access = webFormAccess(form);
+  const member = userId ? await getMember(client, form.guildId, userId) : null;
+
+  let reason = null;
+  if (form.webFormEnabled !== true) reason = "disabled";
+  else if (form.status !== "open") reason = "closed";
+  else if (!userId) reason = "login";
+  else if (access === "members" && !member) reason = "members";
+  else if (access === "members" && !getMemberHasAnyRole(member, form.requiredRoleIds)) reason = "roles";
+  return { access, member: !!member, reason, canSubmit: reason === null };
+}
+
+async function webFormGuild(client, guildId) {
+  let guild = client.guilds?.get?.(guildId) ?? null;
+  if (!guild && typeof client.guilds?.fetch === "function") {
+    guild = await client.guilds.fetch(guildId).catch(() => null);
+  }
+  if (guild) {
+    return {
+      id: String(guild.id ?? guildId),
+      name: guild.name ?? null,
+      icon: guild.icon ?? null,
+    };
+  }
+
+  let stored = null;
+  if (typeof client.database?.getGuild === "function") {
+    stored = await client.database.getGuild(guildId, false).catch(() => null);
+  }
+  return {
+    id: String(guildId),
+    name: stored?.name ?? null,
+    icon: stored?.icon ?? null,
+  };
+}
+
+async function getWebForm(client, form, userId = null) {
+  const state = await webFormAccessState(client, form, userId);
+  const guild = await webFormGuild(client, form.guildId);
+  const allowApplicantChanges = form.allowApplicantChanges === true;
+  const pendingSubmission = userId
+    ? await FormSubmissions.findOne({
+        formId: String(form._id),
+        userId,
+        status: "pending",
+      }).sort({ submittedAt: -1 }).catch(() => null)
+    : null;
+  const resolvedSubmission = !pendingSubmission && userId
+    ? await FormSubmissions.findOne({
+        formId: String(form._id),
+        userId,
+        status: { $in: ["accepted", "declined"] },
+      }).sort({ submittedAt: -1 }).catch(() => null)
+    : null;
+  const submission = pendingSubmission ?? resolvedSubmission;
+  const resolved = resolvedSubmission !== null;
+  const maxSubmissions = Number(form.maxSubmissions) || 0;
+  const acceptedCount = resolved && maxSubmissions > 0
+    ? await FormSubmissions.countDocuments({
+        formId: String(form._id),
+        userId,
+        status: "accepted",
+      }).catch(() => 0)
+    : 0;
+  const limitReached = resolved && maxSubmissions > 0 && acceptedCount >= maxSubmissions;
+  const cooldownMs = Math.max(0, Number(form.cooldownMs) || 0);
+  const resubmitAt = resolved && submission?.submittedAt && cooldownMs > 0
+    ? submission.submittedAt + cooldownMs
+    : null;
+
+  return {
+    form: {
+      id: String(form._id),
+      guildId: String(form.guildId),
+      name: form.name ?? null,
+      description: form.description ?? null,
+      status: form.status ?? null,
+      color: form.color ?? null,
+      imageUrl: form.imageUrl ?? null,
+      anonymous: form.anonymous === true,
+      webFormEnabled: form.webFormEnabled === true,
+      webFormAccess: state.access,
+      allowMultiple: form.allowMultiple === true,
+      allowApplicantChanges,
+      questions: form.webFormEnabled === true
+        ? (form.questions ?? []).map((question) => ({
+            id: question.id,
+            type: question.type,
+            prompt: question.prompt,
+            required: question.required !== false,
+            minLength: question.minLength ?? 0,
+            maxLength: question.maxLength ?? 1000,
+            choices: (question.choices ?? []).map((choice) => ({
+              label: choice.label,
+              emoji: choice.emoji ?? null,
+            })),
+          }))
+        : [],
+      confirmationMessage: form.webFormEnabled === true ? form.confirmationMessage ?? null : null,
+    },
+    guild,
+    viewer: { userId: userId ?? null, member: state.member },
+    submission: submission
+      ? {
+          id: String(submission._id),
+          status: submission.status ?? null,
+          answers: (submission.answers ?? []).map((answer) => ({
+            questionId: answer.questionId,
+            value: answer.value ?? "",
+          })),
+          submittedAt: submission.submittedAt ?? null,
+          resubmitAllowed: resolved && state.canSubmit && !limitReached,
+          resubmitAt,
+          limitReached,
+        }
+      : null,
+    canSubmit: state.canSubmit,
+    reason: state.reason,
+  };
+}
+
+function validateWebAnswers(form, raw) {
+  if (!Array.isArray(raw)) {
+    return { error: "answers", questionId: form.questions?.[0]?.id ?? null };
+  }
+
+  const values = new Map();
+  for (const entry of raw) {
+    if (!entry || typeof entry !== "object") continue;
+    const id = String(entry.questionId ?? "");
+    if (!id) continue;
+    values.set(id, String(entry.value ?? ""));
+  }
+
+  const answers = [];
+  for (const question of form.questions ?? []) {
+    const value = (values.get(question.id) ?? "").trim();
+    if (!value) {
+      if (question.required !== false) {
+        return { error: "required", questionId: question.id };
+      }
+      answers.push({ questionId: question.id, value: "" });
+      continue;
+    }
+    if (value.length < (question.minLength ?? 0)) {
+      return { error: "minLength", questionId: question.id };
+    }
+    if (value.length > (question.maxLength ?? 1000)) {
+      return { error: "maxLength", questionId: question.id };
+    }
+    if (
+      question.type === "choice" &&
+      value &&
+      !(question.choices ?? []).some((choice) => choice.label === value)
+    ) {
+      return { error: "choice", questionId: question.id };
+    }
+    answers.push({ questionId: question.id, value });
+  }
+
+  return { answers };
+}
+
+async function webFormFailure(client, form, code, extra = {}) {
+  const db = await getGuildDb(client, form);
+  const key = {
+    disabled: "webDisabled",
+    closed: "closedError",
+    login: "webLoginRequired",
+    members: "webMembersOnly",
+    roles: "requiredRoleError",
+    pending: "pendingError",
+    cooldown: "webCooldown",
+    maxSubmissions: "maxSubmissionsError",
+    inProgress: "webInProgress",
+    validation: "webValidation",
+    changesDisabled: "webChangesDisabled",
+    missingSubmission: "webSubmissionMissing",
+    lockedSubmission: "webSubmissionLocked",
+  }[code] || "webUnavailable";
+
+  const vars = {};
+  if (code === "cooldown" && extra.retryAt) {
+    vars.time = `<t:${Math.floor(extra.retryAt / 1000)}:R>`;
+  }
+  if (code === "maxSubmissions") vars.max = form.maxSubmissions ?? 0;
+  if (code === "validation" && extra.detail?.questionId) {
+    const index = (form.questions ?? []).findIndex(
+      (question) => question.id === extra.detail.questionId
+    );
+    vars.number = index >= 0 ? index + 1 : 1;
+  }
+
+  return {
+    ok: false,
+    code,
+    message: formT(client, db, key, vars),
+    questionId: extra.detail?.questionId ?? null,
+  };
+}
+
+async function submitWebForm(client, form, userId, rawAnswers) {
+  const state = await webFormAccessState(client, form, userId);
+  if (!state.canSubmit) return webFormFailure(client, form, state.reason);
+
+  const validated = validateWebAnswers(form, rawAnswers);
+  if (validated.error) {
+    return webFormFailure(client, form, "validation", { detail: validated });
+  }
+
+  const existing = await FormSubmissions.findOne({
+    formId: String(form._id),
+    userId,
+    status: { $in: ["in_progress", "pending"] },
+  }).catch(() => null);
+  if (existing?.status === "in_progress") {
+    return webFormFailure(client, form, "inProgress");
+  }
+  if (existing?.status === "pending" && !form.allowMultiple) {
+    return webFormFailure(client, form, "pending");
+  }
+
+  if (form.maxSubmissions > 0) {
+    const accepted = await FormSubmissions.countDocuments({
+      formId: String(form._id),
+      userId,
+      status: "accepted",
+    }).catch(() => 0);
+    if (accepted >= form.maxSubmissions) {
+      return webFormFailure(client, form, "maxSubmissions");
+    }
+  }
+
+  const latest = await FormSubmissions.findOne({
+    formId: String(form._id),
+    userId,
+    submittedAt: { $ne: null },
+  }).sort({ submittedAt: -1 }).catch(() => null);
+  if (latest?.submittedAt && Date.now() - latest.submittedAt < (form.cooldownMs ?? 0)) {
+    return webFormFailure(client, form, "cooldown", {
+      retryAt: latest.submittedAt + (form.cooldownMs ?? 0),
+    });
+  }
+
+  const submission = await FormSubmissions.create({
+    formId: String(form._id),
+    guildId: form.guildId,
+    userId,
+    status: "pending",
+    answers: validated.answers,
+    currentQuestionIndex: form.questions?.length ?? 0,
+    submittedAt: Date.now(),
+    reviewPage: 0,
+  });
+
+  const db = await getGuildDb(client, form);
+
+  if (form.reviewChannelId) {
+    const channel = await client.channels.resolve(form.reviewChannelId).catch(() => null);
+    if (channel) {
+      const review = await channel.send({
+        content: form.reviewerPing && form.reviewerRoleIds?.length
+          ? form.reviewerRoleIds.map((id) => `<@&${id}>`).join(" ")
+          : undefined,
+        embeds: [buildReviewEmbed(client, db, form, submission, 0)],
+        allowedMentions: {
+          parse: form.reviewerPing && form.reviewerRoleIds?.length ? ["roles"] : [],
+        },
+      }).catch(() => null);
+
+      if (review) {
+        submission.reviewChannelId = channel.id;
+        submission.reviewMessageId = review.id;
+        submission.reviewState = "none";
+        submission.updatedAt = Date.now();
+        await submission.save().catch(() => {});
+        await addReviewReactions(client, form, review);
+      }
+    }
+  }
+
+  return { ok: true, submission };
+}
+
+async function updateWebSubmission(client, form, userId, submissionId, rawAnswers) {
+  if (form.allowApplicantChanges !== true) {
+    return webFormFailure(client, form, "changesDisabled");
+  }
+
+  const state = await webFormAccessState(client, form, userId);
+  if (!state.canSubmit) return webFormFailure(client, form, state.reason);
+
+  const submission = await FormSubmissions.findOne({
+    _id: submissionId,
+    formId: String(form._id),
+    guildId: String(form.guildId),
+    userId,
+  }).catch(() => null);
+  if (!submission) return webFormFailure(client, form, "missingSubmission");
+  if (submission.status !== "pending") {
+    return webFormFailure(client, form, "lockedSubmission");
+  }
+
+  const validated = validateWebAnswers(form, rawAnswers);
+  if (validated.error) {
+    return webFormFailure(client, form, "validation", { detail: validated });
+  }
+
+  submission.answers = validated.answers;
+  submission.updatedAt = Date.now();
+  await submission.save().catch(() => {});
+
+  if (submission.reviewMessageId && submission.reviewChannelId) {
+    const db = await getGuildDb(client, form);
+    const channel = await client.channels.resolve(submission.reviewChannelId).catch(() => null);
+    const reviewMessage = await channel?.messages?.fetch?.(submission.reviewMessageId).catch(() => null);
+    if (reviewMessage) {
+      await reviewMessage.edit({
+        embeds: [buildReviewEmbed(client, db, form, submission)],
+      }).catch(() => {});
+    }
+  }
+
+  return { ok: true, submission };
+}
+
+async function deleteWebSubmission(client, form, userId, submissionId) {
+  if (form.allowApplicantChanges !== true) {
+    return webFormFailure(client, form, "changesDisabled");
+  }
+
+  const state = await webFormAccessState(client, form, userId);
+  if (!state.canSubmit) return webFormFailure(client, form, state.reason);
+
+  const submission = await FormSubmissions.findOne({
+    _id: submissionId,
+    formId: String(form._id),
+    guildId: String(form.guildId),
+    userId,
+  }).catch(() => null);
+  if (!submission) return webFormFailure(client, form, "missingSubmission");
+  if (submission.status !== "pending") {
+    return webFormFailure(client, form, "lockedSubmission");
+  }
+
+  if (submission.reviewMessageId && submission.reviewChannelId) {
+    try {
+      const channel = await client.channels.resolve(submission.reviewChannelId);
+      const message = await channel?.messages?.fetch?.(submission.reviewMessageId);
+      await message?.delete?.();
+    } catch {}
+  }
+
+  await FormSubmissions.deleteOne({ _id: submission._id });
+  return { ok: true };
 }
 
 async function recordAnswer(client, form, submission, question, value, dm) {
@@ -655,9 +1028,6 @@ async function handleReviewReaction(client, reaction, userId, reactionMsg) {
 async function handleFormReaction(client, reaction, userId, reactionMsg, eventType = "add") {
   if (!reaction?.messageId) return false;
 
-  // Gateway reaction payloads keep the guild on the nested reaction, while a
-  // message fetched from REST may not include guild_id at all. Resolve every
-  // available source so panel reactions are not silently ignored.
   const guildId =
     reaction.reaction?.guildId ??
     reaction.guildId ??
@@ -669,8 +1039,6 @@ async function handleFormReaction(client, reaction, userId, reactionMsg, eventTy
     reactionMsg?.guild?.id ??
     null;
 
-  // panelMessageId is a platform-unique snowflake, so it identifies the form
-  // even when the fetched message has no guild context.
   const form = await Forms.findOne({
     panelMessageId: reaction.messageId,
   }).catch(() => null);
@@ -715,6 +1083,12 @@ module.exports = {
   resolveForm,
   getMember,
   sendDM,
+  webFormAccess,
+  webFormUrl,
+  getWebForm,
+  submitWebForm,
+  updateWebSubmission,
+  deleteWebSubmission,
   buildPanelEmbed,
   buildReviewEmbed,
   reviewPageCount,

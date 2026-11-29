@@ -8,6 +8,10 @@ const {
   CHOICE_EMOJIS,
   buildPanelEmbed,
   finalizeReview,
+  getWebForm,
+  submitWebForm,
+  updateWebSubmission,
+  deleteWebSubmission,
 } = require('../../functions/formHelpers');
 
 const MAX_FORMS = 25;
@@ -42,9 +46,12 @@ const FORM_KEYS = new Set([
   'questions',
   'cooldownMs',
   'allowMultiple',
+  'allowApplicantChanges',
   'maxSubmissions',
   'dmApplicant',
   'anonymous',
+  'webFormEnabled',
+  'webFormAccess',
   'requiredRoleIds',
 ]);
 
@@ -288,21 +295,29 @@ function normalizeFormInput(raw, existing, { create = false } = {}) {
   }
 
   const allowMultiple = pick('allowMultiple', base.allowMultiple === true);
+  const allowApplicantChanges = pick('allowApplicantChanges', base.allowApplicantChanges === true);
   const dmApplicant = pick('dmApplicant', base.dmApplicant !== false);
   const anonymous = pick('anonymous', base.anonymous === true);
+  const webFormEnabled = pick('webFormEnabled', base.webFormEnabled === true);
   for (const [key, value] of [
     ['allowMultiple', allowMultiple],
+    ['allowApplicantChanges', allowApplicantChanges],
     ['dmApplicant', dmApplicant],
     ['anonymous', anonymous],
+    ['webFormEnabled', webFormEnabled],
   ]) {
     if (typeof value !== 'boolean') {
       return { error: `${key} must be a boolean` };
     }
   }
 
-  if (status === 'open') {
-    if (!reviewChannelId) return { error: 'reviewChannelId is required before opening a form' };
-    if (!questions.value.length) return { error: 'A form needs at least one question before opening' };
+  const webFormAccess = pick('webFormAccess', base.webFormAccess ?? 'members');
+  if (webFormAccess !== 'members' && webFormAccess !== 'anyone') {
+    return { error: 'webFormAccess must be members or anyone' };
+  }
+
+  if (status === 'open' && !questions.value.length) {
+    return { error: 'A form needs at least one question before opening' };
   }
 
   const panelMessageId =
@@ -328,9 +343,12 @@ function normalizeFormInput(raw, existing, { create = false } = {}) {
       questions: questions.value,
       cooldownMs,
       allowMultiple,
+      allowApplicantChanges,
       maxSubmissions,
       dmApplicant,
       anonymous,
+      webFormEnabled,
+      webFormAccess,
     },
   };
 }
@@ -369,9 +387,12 @@ function serializeForm(form) {
     })),
     cooldownMs: value.cooldownMs ?? null,
     allowMultiple: value.allowMultiple === true,
+    allowApplicantChanges: value.allowApplicantChanges === true,
     maxSubmissions: value.maxSubmissions ?? 0,
     dmApplicant: value.dmApplicant !== false,
     anonymous: value.anonymous === true,
+    webFormEnabled: value.webFormEnabled === true,
+    webFormAccess: value.webFormAccess === 'anyone' ? 'anyone' : 'members',
     requiredRoleIds: value.requiredRoleIds ?? [],
     createdBy: value.createdBy ?? null,
     createdAt: value.createdAt ?? null,
@@ -639,6 +660,130 @@ function formsRouter(client, apiKey) {
     }
   });
 
+  router.get('/:formId/web', requireApiKey, async (req, res) => {
+    try {
+      const { guildId, formId } = req.params;
+      const form = await findForm(guildId, formId);
+      if (!form) return res.status(404).json({ error: 'Form not found' });
+
+      const requestedUserId = typeof req.query.userId === 'string' ? req.query.userId : null;
+      const userId = requestedUserId && isSnowflake(requestedUserId) ? requestedUserId : null;
+
+      return res.json(await getWebForm(client, form, userId));
+    } catch (err) {
+      console.error('[API] GET hosted form:', err);
+      return res.status(500).json({ error: 'Internal server error' });
+    }
+  });
+
+  router.post('/:formId/web/submissions', requireApiKey, async (req, res) => {
+    try {
+      const { guildId, formId } = req.params;
+      const body = isObject(req.body) ? req.body : {};
+      const form = await findForm(guildId, formId);
+      if (!form) return res.status(404).json({ error: 'Form not found' });
+
+      if (!isSnowflake(body.userId)) {
+        return res.status(400).json({ error: 'userId must be a valid user ID' });
+      }
+
+      const result = await submitWebForm(client, form, body.userId, body.answers);
+      if (!result.ok) {
+        const status = {
+          login: 401,
+          members: 403,
+          roles: 403,
+          validation: 400,
+        }[result.code] || 409;
+        return res.status(status).json({
+          error: result.code,
+          message: result.message,
+          questionId: result.questionId ?? null,
+        });
+      }
+
+      return res.status(201).json({
+        ok: true,
+        submissionId: String(result.submission._id),
+      });
+    } catch (err) {
+      console.error('[API] POST hosted form submission:', err);
+      return res.status(500).json({ error: 'Failed to submit form' });
+    }
+  });
+
+  router.patch('/:formId/web/submissions/:submissionId', requireApiKey, async (req, res) => {
+    try {
+      const { guildId, formId, submissionId } = req.params;
+      const body = isObject(req.body) ? req.body : {};
+      const userId = typeof req.query.userId === 'string' ? req.query.userId : '';
+      const form = await findForm(guildId, formId);
+      if (!form) return res.status(404).json({ error: 'Form not found' });
+      if (!isSnowflake(userId)) {
+        return res.status(400).json({ error: 'userId must be a valid user ID' });
+      }
+
+      const result = await updateWebSubmission(client, form, userId, submissionId, body.answers);
+      if (!result.ok) {
+        const status = {
+          login: 401,
+          members: 403,
+          roles: 403,
+          validation: 400,
+          changesDisabled: 403,
+          missingSubmission: 404,
+          lockedSubmission: 409,
+        }[result.code] || 409;
+        return res.status(status).json({
+          error: result.code,
+          message: result.message,
+          questionId: result.questionId ?? null,
+        });
+      }
+
+      return res.json({
+        ok: true,
+        submissionId: String(result.submission._id),
+      });
+    } catch (err) {
+      console.error('[API] PATCH hosted form submission:', err);
+      return res.status(500).json({ error: 'Failed to update form response' });
+    }
+  });
+
+  router.delete('/:formId/web/submissions/:submissionId', requireApiKey, async (req, res) => {
+    try {
+      const { guildId, formId, submissionId } = req.params;
+      const userId = typeof req.query.userId === 'string' ? req.query.userId : '';
+      const form = await findForm(guildId, formId);
+      if (!form) return res.status(404).json({ error: 'Form not found' });
+      if (!isSnowflake(userId)) {
+        return res.status(400).json({ error: 'userId must be a valid user ID' });
+      }
+
+      const result = await deleteWebSubmission(client, form, userId, submissionId);
+      if (!result.ok) {
+        const status = {
+          login: 401,
+          members: 403,
+          roles: 403,
+          changesDisabled: 403,
+          missingSubmission: 404,
+          lockedSubmission: 409,
+        }[result.code] || 409;
+        return res.status(status).json({
+          error: result.code,
+          message: result.message,
+        });
+      }
+
+      return res.json({ ok: true });
+    } catch (err) {
+      console.error('[API] DELETE hosted form submission:', err);
+      return res.status(500).json({ error: 'Failed to delete form response' });
+    }
+  });
+
   router.get('/:formId', requireApiKey, async (req, res) => {
     try {
       const { guildId, formId } = req.params;
@@ -739,9 +884,6 @@ function formsRouter(client, apiKey) {
       if (!form) return res.status(404).json({ error: 'Form not found' });
       if (form.status !== 'open') {
         return res.status(400).json({ error: 'Form must be open before publishing its panel' });
-      }
-      if (!form.reviewChannelId) {
-        return res.status(400).json({ error: 'A review channel is required before publishing' });
       }
 
       const channelId = body.channelId ?? form.panelChannelId;

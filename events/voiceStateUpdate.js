@@ -73,10 +73,6 @@ module.exports = async (client, oldState, newState) => {
     const observe = client.observedVoiceUsers.get(userId);
 
     if (observe.channelId === childChannel) {
-      // The community owner can't be moved into the channel created for them,
-      // so they stay in the create channel. Just clear the placeholder tracking
-      // when they leave; the created channel is only deleted once its owner
-      // leaves that channel.
       client.observedVoiceUsers.delete(userId);
     } else {
       const wasTemp = tempChannels.find((c) => c.channelId === observe.channelId);
@@ -152,9 +148,6 @@ module.exports = async (client, oldState, newState) => {
             ],
           });
         } else {
-          // Bots can't move the community owner, so they stay in the create
-          // channel. Keep tracking them there so the next voice state update
-          // doesn't create another channel.
           if (client.observedVoiceUsers.get(userId)?.channelId === voiceChannel.id) {
             client.observedVoiceUsers.set(userId, { channelId: childChannel, guildId });
           }
