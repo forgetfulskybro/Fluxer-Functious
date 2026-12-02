@@ -241,6 +241,17 @@ const tagsModule = {
       "triggerbot",
       "triggerbots",
     ];
+    const editTriggerAliases = [
+      "edits",
+      "edited",
+      "edittrigger",
+      "edittriggers",
+      "triggeredit",
+      "triggeredits",
+      "triggered",
+      "messageedit",
+      "messageedits",
+    ];
     const contentAliases = ["content", "contents", "triggercontent", "source"];
     const regexAliases = [
       "regex",
@@ -259,11 +270,13 @@ const tagsModule = {
             ? "anytrigger"
             : botTriggerAliases.includes(rawSubcommand)
               ? "bottrigger"
-              : regexAliases.includes(rawSubcommand)
-                ? "regex"
-                : contentAliases.includes(rawSubcommand)
-                  ? "content"
-                  : rawSubcommand;
+              : editTriggerAliases.includes(rawSubcommand)
+                ? "edittrigger"
+                : regexAliases.includes(rawSubcommand)
+                  ? "regex"
+                  : contentAliases.includes(rawSubcommand)
+                    ? "content"
+                    : rawSubcommand;
     const prefix = db.prefix;
     const t = (key, vars) => client.translate.get(db.language, `Commands.tags.${key}`, vars);
 
@@ -329,6 +342,7 @@ const tagsModule = {
               `\`${prefix}tags trigger ${t("placeholders.name")} on|off\``,
               `\`${prefix}tags anytrigger ${t("placeholders.name")} on|off\``,
               `\`${prefix}tags bots ${t("placeholders.name")} on|off\``,
+              `\`${prefix}tags edits ${t("placeholders.name")} on|off\``,
               `\`${prefix}tags content ${t("placeholders.name")} messages|embeds|both\``,
               `**${t("helpScriptContext")}**`,
               t("helpScriptContextDesc"),
@@ -850,6 +864,120 @@ const tagsModule = {
         });
       }
 
+      case "edittrigger": {
+        const editTokens = tokenizeArgs(args.slice(1).join(" "));
+        const truthy = ["on", "enable", "enabled", "true", "yes", "1"];
+        const falsy = ["off", "disable", "disabled", "false", "no", "0"];
+        const state = (bool) => (bool ? "on" : "off");
+
+        if (!editTokens.length) {
+          return message.reply({
+            embeds: [
+              new EmbedBuilder()
+                .setDescription(t("editTriggerUsage", { prefix }))
+                .setColor("#FF0000"),
+            ],
+          });
+        }
+
+        const { tag: editTag, rest: editRest } = resolveTagArgs(
+          db.tags,
+          editTokens
+        );
+        const value = editRest[0]?.toLowerCase();
+
+        if (!editTag) {
+          return message.reply({
+            embeds: [
+              new EmbedBuilder()
+                .setDescription(t("notFound", { name: editTokens.join(" ") }))
+                .setColor("#FF0000"),
+            ],
+          });
+        }
+
+        const current = editTag.triggerEdits === true;
+
+        if (!value) {
+          return message.reply({
+            embeds: [
+              new EmbedBuilder()
+                .setColor(db.theme)
+                .setTitle(t("editTrigger"))
+                .setDescription(
+                  [
+                    t("editTriggerTagStatus", {
+                      name: editTag.name,
+                      state: state(current),
+                    }),
+                    "",
+                    `\`${prefix}tags edits ${editTag.name} on|off\``,
+                  ].join("\n")
+                ),
+            ],
+          });
+        }
+
+        if (!truthy.includes(value) && !falsy.includes(value)) {
+          return message.reply({
+            embeds: [
+              new EmbedBuilder()
+                .setDescription(
+                  `${t("invalidOption")}\n\`${prefix}tags edits ${editTag.name} on|off\``
+                )
+                .setColor("#FF0000"),
+            ],
+          });
+        }
+
+        const enabled = truthy.includes(value);
+
+        if (current === enabled) {
+          return message.reply({
+            embeds: [
+              new EmbedBuilder()
+                .setDescription(
+                  t("editTriggerTagAlready", {
+                    name: editTag.name,
+                    state: state(enabled),
+                  })
+                )
+                .setColor(db.theme),
+            ],
+          });
+        }
+
+        const updatedTags = db.tags.map((tg) =>
+          sameTag(tg, editTag) ? { ...tg, triggerEdits: enabled } : tg
+        );
+
+        await client.database.updateGuild(message.guild.id, {
+          tags: updatedTags,
+        });
+
+        await trackGuildUpdates(client, {
+          guildId: message.guildId,
+          userId: message.author.id,
+          existing: db,
+          updates: { tags: updatedTags },
+        });
+
+        editTag.triggerEdits = enabled;
+        await refreshGuild(client, message.guildId);
+
+        return message.reply({
+          embeds: [
+            new EmbedBuilder()
+              .setDescription(
+                t(enabled ? "editTriggerEnabled" : "editTriggerDisabled", {
+                  name: editTag.name,
+                })
+              )
+              .setColor(db.theme),
+          ],
+        });
+      }
+
       case "content": {
         const contentTokens = tokenizeArgs(args.slice(1).join(" "));
 
@@ -1104,6 +1232,7 @@ const tagsModule = {
           trigger: false,
           anyTrigger: false,
           triggerBots: true,
+          triggerEdits: false,
           triggerRegex: null,
           triggerRegexFlags: "i",
           triggerContent: "both",
@@ -1685,6 +1814,11 @@ const tagsModule = {
             {
               name: t("botTrigger"),
               value: viewTag.triggerBots !== false ? "on" : "off",
+              inline: true,
+            },
+            {
+              name: t("editTrigger"),
+              value: viewTag.triggerEdits === true ? "on" : "off",
               inline: true,
             },
             {

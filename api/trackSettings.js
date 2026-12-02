@@ -47,6 +47,7 @@ const COLLECTION_META = {
             trigger: t.trigger === true,
             anyTrigger: t.anyTrigger === true,
             triggerBots: t.triggerBots !== false,
+            triggerEdits: t.triggerEdits === true,
             triggerRegex: t.triggerRegex ?? null,
             triggerRegexFlags: t.triggerRegexFlags ?? 'i',
             triggerContent: t.triggerContent ?? 'both',

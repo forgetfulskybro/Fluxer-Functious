@@ -35,6 +35,7 @@ function normalizeTag(raw) {
     trigger: tag.trigger === true,
     anyTrigger: tag.anyTrigger === true,
     triggerBots: allowsBotTrigger(tag),
+    triggerEdits: tag.triggerEdits === true,
     triggerRegex: normalizeTriggerRegex(tag.triggerRegex),
     triggerRegexFlags: normalizeTriggerRegexFlags(tag.triggerRegexFlags),
     triggerMatcher: compileTriggerRegex(tag),
@@ -271,10 +272,13 @@ function embedTextParts(message) {
   return parts.map((part) => part.trim()).filter(Boolean);
 }
 
-async function checkTagMessage(client, message, db = null) {
+async function checkTagMessage(client, message, db = null, options = {}) {
   if (!client || !message) return false;
   if (isDm(message)) return false;
   if (message.author?.id && message.author.id === client.user?.id) return false;
+
+  const edited =
+    options.edited === true || Boolean(message.editedTimestamp);
 
   const content = String(message.content ?? "").trim();
 
@@ -335,6 +339,8 @@ async function checkTagMessage(client, message, db = null) {
     }
 
     if (isBot && !allowsBotTrigger(liveTag)) return false;
+
+    if (edited && liveTag.triggerEdits !== true) return false;
 
     if (ranTags.has(tagKey(tag))) return false;
 

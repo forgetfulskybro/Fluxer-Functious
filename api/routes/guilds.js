@@ -98,6 +98,11 @@ function sanitizeTags(rawList, db, client) {
       return { error: `tags[${index}].triggerBots must be a boolean` };
     }
 
+    const triggerEdits = raw.triggerEdits === undefined ? false : raw.triggerEdits;
+    if (typeof triggerEdits !== 'boolean') {
+      return { error: `tags[${index}].triggerEdits must be a boolean` };
+    }
+
     const triggerContent =
       raw.triggerContent === undefined
         ? 'both'
@@ -143,6 +148,7 @@ function sanitizeTags(rawList, db, client) {
       trigger: raw.trigger === true,
       anyTrigger: raw.anyTrigger === true,
       triggerBots,
+      triggerEdits,
       triggerRegex,
       triggerRegexFlags,
       triggerContent,

@@ -9,10 +9,5 @@ module.exports = async (client, _oldMessage, newMessage) => {
     if (!message) return;
   }
 
-  if (!message.content || message.pinned || message.author?.bot) {
-    await checkTagMessage(client, message).catch(() => {});
-    return;
-  }
-
-  await client.emit("messageCreate", message);
-}
+  await checkTagMessage(client, message, null, { edited: true }).catch(() => {});
+};

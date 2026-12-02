@@ -13,6 +13,7 @@ const tagSchema = new Schema(
     trigger: { type: Boolean, default: false },
     anyTrigger: { type: Boolean, default: false },
     triggerBots: { type: Boolean, default: true },
+    triggerEdits: { type: Boolean, default: false },
     triggerRegex: { type: String, default: null },
     triggerRegexFlags: { type: String, default: "i" },
     triggerContent: {
