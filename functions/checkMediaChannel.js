@@ -1,6 +1,6 @@
-const { UPVOTE, DOWNVOTE, URL_REGEX, STICKY_DELAY, stickyTimers, IMAGE_EXTS, VIDEO_EXTS } = require("../commands/mediachannels");
+const { UPVOTE, DOWNVOTE, URL_REGEX, IMAGE_EXTS, VIDEO_EXTS } = require("../commands/mediachannels");
 const createThread = require("./createThread");
-const stickySending = new Set();
+const { ensureMediaSticky } = require("./mediaSticky");
 
 function extOf(filename) {
   if (!filename) return "";
@@ -54,74 +54,10 @@ const checkMediaChannel = async function checkMediaChannel(client, message, db) 
   }
 
   if (mc.sticky) {
-    scheduleSticky(client, { guildId: message.guildId, channelId: mc.channelId });
+    ensureMediaSticky(client, message.guildId, mc, message.author.id).catch(() => {});
   }
 
   return false;
 };
 
 module.exports = checkMediaChannel;
-module.exports.scheduleSticky = scheduleSticky;
-
-function scheduleSticky(client, ctx) {
-  const { guildId, channelId } = ctx;
-
-  if (stickyTimers.has(channelId)) {
-    clearTimeout(stickyTimers.get(channelId));
-  }
-
-  const timer = setTimeout(async () => {
-    stickyTimers.delete(channelId);
-
-    if (stickySending.has(channelId)) return;
-    stickySending.add(channelId);
-
-    try {
-      const channel = await client.channels.resolve(channelId);
-      if (!channel) return;
-
-      const freshDb = await client.database.getGuild(guildId, false, true);
-      if (!freshDb) return;
-
-      const freshMc = (freshDb.mediaChannels ?? []).find((m) => m.channelId === channelId);
-      if (!freshMc?.sticky) return; 
-
-      const preList = (freshDb.mediaChannels ?? []).map((m) =>
-        m.channelId === channelId ? { ...m, stickyMessageId: null } : m
-      );
-      await client.database.updateGuild(guildId, { mediaChannels: preList });
-
-      if (freshMc.stickyMessageId) {
-        await channel.messages
-          .fetch(freshMc.stickyMessageId)
-          .then((m) => m.delete())
-          .catch(() => {});
-      }
-
-      const allowed = [
-        freshMc.allowAttachments && "attachments",
-        freshMc.allowImages && "images",
-        freshMc.allowVideos && "videos",
-        freshMc.allowFiles && "files",
-        freshMc.allowLinks && "links",
-      ].filter(Boolean).join(", ");
-
-      const text =
-        freshMc.stickyText?.trim() ||
-        client.translate.get(db.language, "defaultStickyText", { types: allowed || client.translate.get(db.language, "attachments") });
-
-      const sent = await channel.send({ content: text }).catch(() => null);
-      if (!sent) return;
-
-      const updatedList = (freshDb.mediaChannels ?? []).map((m) =>
-        m.channelId === channelId ? { ...m, stickyMessageId: sent.id } : m
-      );
-      await client.database.updateGuild(guildId, { mediaChannels: updatedList });
-    } catch { }
-    finally {
-      stickySending.delete(channelId);
-    }
-  }, STICKY_DELAY);
-
-  stickyTimers.set(channelId, timer);
-}

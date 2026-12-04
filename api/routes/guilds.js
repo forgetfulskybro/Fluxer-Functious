@@ -27,6 +27,7 @@ const {
   deleteStickyMessage,
   clearStickyTimer,
 } = require('../../functions/stickyMessages');
+const { syncMediaChannelStickies } = require('../../functions/mediaSticky');
 
 function collectMembers(liveGuild) {
   if (!liveGuild) return [];
@@ -978,6 +979,16 @@ function guildsRouter(client, apiKey) {
 
       if ('stickies' in updates) {
         await syncStickies(client, guildId, previousStickies, updates.stickies);
+      }
+
+      if ('mediaChannels' in updates) {
+        await syncMediaChannelStickies(
+          client,
+          guildId,
+          Array.isArray(existing.mediaChannels) ? existing.mediaChannels : [],
+          Array.isArray(updates.mediaChannels) ? updates.mediaChannels : [],
+          actorFromReq(req)
+        );
       }
 
       return res.json({

@@ -1,6 +1,5 @@
 const Giveaways = require("../models/giveaways");
 const Polls = require("../models/polls");
-const { stickyTimers } = require("../commands/mediachannels");
 const { trackGuildUpdates, trackResource } = require('../api/trackSettings');
 const { removeChannel } = require("../functions/checkReactionReminders");
 const { removeChannelStickies } = require("../functions/stickyMessages");
@@ -60,11 +59,6 @@ module.exports = async (client, channel) => {
   const mediaChannels = db.mediaChannels ?? [];
   const removedMc = mediaChannels.find((mc) => mc.channelId === channel.id);
   if (removedMc) {
-    if (stickyTimers.has(channel.id)) {
-      clearTimeout(stickyTimers.get(channel.id));
-      stickyTimers.delete(channel.id);
-    }
-
     const updatedMedia = mediaChannels.filter((mc) => mc.channelId !== channel.id);
     await client.database.updateGuild(guildId, { mediaChannels: updatedMedia });
     await trackGuildUpdates(client, {

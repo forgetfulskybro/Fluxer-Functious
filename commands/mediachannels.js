@@ -1,12 +1,12 @@
 const { EmbedBuilder, PermissionFlags } = require("@fluxerjs/core");
 const { trackGuildUpdates } = require("../api/trackSettings");
 const { dashboardHelpText } = require("../functions/dashboardHelp");
+const { MAX_STICKIES } = require("../functions/stickyMessages");
+const { refreshMediaSticky, removeMediaSticky } = require("../functions/mediaSticky");
 
 const UPVOTE = "⬆️";
 const DOWNVOTE = "⬇️";
-const STICKY_DELAY = 5000;
 const URL_REGEX = /https?:\/\/\S+/i;
-const stickyTimers = new Map();
 
 const IMAGE_EXTS = new Set(["png", "jpg", "jpeg", "gif", "webp", "bmp", "tiff", "tif", "avif"]);
 const VIDEO_EXTS = new Set(["mp4", "mov", "webm", "mkv", "avi", "wmv", "flv", "m4v"]);
@@ -27,8 +27,6 @@ module.exports = {
   UPVOTE,
   DOWNVOTE,
   URL_REGEX,
-  STICKY_DELAY,
-  stickyTimers,
   IMAGE_EXTS,
   VIDEO_EXTS,
 
@@ -173,7 +171,32 @@ module.exports = {
         desc && "desc",
       ].filter(Boolean).join(", ");
 
-      return message.reply({ embeds: [embed(`${sub === "add" ? t("added") : t("updated")} <#${channelId}> ${t("asMediaChannel")}\n**${t("allowed")}:** ${flags || t("attachmentsOnly")}`)] });
+      let stickyWarning = null;
+      if (sticky) {
+        const result = await refreshMediaSticky(
+          client,
+          message.guildId,
+          entry,
+          message.author.id
+        );
+
+        if (result.ok === false) {
+          stickyWarning =
+            result.error === "max"
+              ? client.translate.get(db.language, "Commands.sticky.maxReached", {
+                  max: MAX_STICKIES,
+                })
+              : client.translate.get(db.language, "Commands.sticky.saveFailed", {
+                  channel: `<#${channelId}>`,
+                });
+        }
+      } else if (existing?.sticky) {
+        await removeMediaSticky(client, message.guildId, existing);
+      }
+
+      const warning = stickyWarning ? `\n\n⚠️ ${stickyWarning}` : "";
+
+      return message.reply({ embeds: [embed(`${sub === "add" ? t("added") : t("updated")} <#${channelId}> ${t("asMediaChannel")}\n**${t("allowed")}:** ${flags || t("attachmentsOnly")}${warning}`)] });
     }
 
     if (sub === "remove") {
@@ -194,10 +217,7 @@ module.exports = {
         updates: { mediaChannels: updatedList },
       });
 
-      if (stickyTimers.has(channelId)) {
-        clearTimeout(stickyTimers.get(channelId));
-        stickyTimers.delete(channelId);
-      }
+      await removeMediaSticky(client, message.guildId, existing);
 
       return message.reply({ embeds: [embed(`${t("removed")} <#${channelId}> ${t("fromMediaChannels")}`)] });
     }
