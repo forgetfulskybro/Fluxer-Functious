@@ -182,8 +182,10 @@ async function userHasOtherAttendeeEvent(event, userId, roleId) {
   const rsvp = await EventRsvps.exists({
     eventId: { $in: eventIds },
     userId,
-    response: "going",
-    waitlisted: false,
+    $or: [
+      { response: "going", waitlisted: false },
+      { response: "maybe" },
+    ],
   }).catch(() => null);
   return Boolean(rsvp);
 }
@@ -211,8 +213,10 @@ async function removeEventAttendeeRoles(client, event) {
   if (!event?.attendeeRoleId || !event.messageId) return;
   const rsvps = await EventRsvps.find({
     eventId: event.messageId,
-    response: "going",
-    waitlisted: false,
+    $or: [
+      { response: "going", waitlisted: false },
+      { response: "maybe" },
+    ],
   }).lean().catch(() => []);
   for (const rsvp of rsvps) {
     await removeAttendeeRole(client, event, rsvp.userId);
@@ -224,8 +228,10 @@ async function syncEventAttendeeRoles(client, event, previousRoleId) {
   if (!event.messageId) return;
   const rsvps = await EventRsvps.find({
     eventId: event.messageId,
-    response: "going",
-    waitlisted: false,
+    $or: [
+      { response: "going", waitlisted: false },
+      { response: "maybe" },
+    ],
   }).lean().catch(() => []);
   for (const rsvp of rsvps) {
     if (previousRoleId) {

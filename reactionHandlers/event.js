@@ -86,9 +86,11 @@ module.exports = async (client, reaction, userId, reactionMsg, eventType = "add"
   if (eventType === "remove") {
     if (!existing || existing.response !== response) return true;
 
-    const wasGoing = existing.response === "going" && !existing.waitlisted;
+    const hadRole =
+      existing.response === "maybe" ||
+      (existing.response === "going" && !existing.waitlisted);
     await EventRsvps.deleteOne({ _id: existing._id }).catch(() => {});
-    if (wasGoing) {
+    if (hadRole) {
       await removeAttendeeRole(client, event, userId);
       await promoteWaitlist(event, client);
     }
@@ -130,7 +132,8 @@ module.exports = async (client, reaction, userId, reactionMsg, eventType = "add"
     { upsert: true, returnDocument: "after" }
   ).catch(() => {});
 
-  if (response === "going" && !waitlisted) {
+  const holdsRole = response === "maybe" || (response === "going" && !waitlisted);
+  if (holdsRole) {
     await addAttendeeRole(client, event, userId);
   } else {
     await removeAttendeeRole(client, event, userId);
