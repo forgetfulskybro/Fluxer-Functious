@@ -15,7 +15,7 @@ const usersRouter = require('./routes/users');
 const channelsRouter = require('./routes/channels');
 const themeRouter = require('./routes/theme');
 const translationsRouter = require('./routes/translations');
-const { strafeProxy } = require('./strafeProxy');
+const { strafeProxy, proxyStrafeUpgrade } = require('./strafeProxy');
 
 function createApiServer(client) {
   const app = express();
@@ -50,7 +50,31 @@ function createApiServer(client) {
   app.use('/api/guilds/:guildId/theme', themeRouter(client, apiKey));
 
   const server = http.createServer(app);
-  const wss = new WebSocketServer({ server, path: '/health/ws' });
+  const wss = new WebSocketServer({ noServer: true });
+
+  server.on('upgrade', (req, socket, head) => {
+    let pathname = '';
+    try {
+      pathname = new URL(req.url || '/', 'http://localhost').pathname;
+    } catch {
+      pathname = '';
+    }
+
+    if (pathname === '/health/ws') {
+      wss.handleUpgrade(req, socket, head, (ws) => {
+        wss.emit('connection', ws, req);
+      });
+      return;
+    }
+
+    // The Strafe bot owns every WebSocket under /strafe.
+    if (pathname === '/strafe' || pathname.startsWith('/strafe/')) {
+      proxyStrafeUpgrade(req, socket);
+      return;
+    }
+
+    socket.destroy();
+  });
 
   wss.on('connection', (ws) => {
     try {
