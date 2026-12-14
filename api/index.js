@@ -15,12 +15,16 @@ const usersRouter = require('./routes/users');
 const channelsRouter = require('./routes/channels');
 const themeRouter = require('./routes/theme');
 const translationsRouter = require('./routes/translations');
+const { strafeProxy } = require('./strafeProxy');
 
 function createApiServer(client) {
   const app = express();
   const port = Number(process.env.API_PORT) || 4000;
   const apiKey = process.env.API_KEY;
   const allowedOrigin = process.env.WEBSITE_URL || 'http://localhost:3000';
+
+  // Forward /strafe before the body parser reads the request stream.
+  app.use('/strafe', strafeProxy);
 
   app.use(express.json({ limit: '10mb' }));
   app.use(cors({
